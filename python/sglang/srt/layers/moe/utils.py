@@ -71,6 +71,7 @@ class MoeRunnerBackend(Enum):
     FLASHINFER_CUTEDSL = "flashinfer_cutedsl"
     CUTLASS = "cutlass"
     MARLIN = "marlin"
+    FLASHMOE = "flashmoe"
 
     def is_auto(self):
         return self == MoeRunnerBackend.AUTO
@@ -104,6 +105,9 @@ class MoeRunnerBackend(Enum):
 
     def is_marlin(self):
         return self == MoeRunnerBackend.MARLIN
+
+    def is_flashmoe(self):
+        return self == MoeRunnerBackend.FLASHMOE
 
 
 class DeepEPMode(Enum):

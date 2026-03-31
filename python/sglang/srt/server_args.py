@@ -500,6 +500,10 @@ class ServerArgs:
     speculative_moe_a2a_backend: Optional[str] = None
     speculative_draft_model_quantization: Optional[str] = None
 
+    # Speculative decoding (self-speculative MoE / IFMoE)
+    self_moe_draft_top_k: int = 4
+    self_moe_num_draft_tokens: int = 6
+
     # Speculative decoding (ngram)
     speculative_ngram_min_match_window_size: int = 1
     speculative_ngram_max_match_window_size: int = 12
@@ -4830,6 +4834,20 @@ class ServerArgs:
             type=int,
             default=ServerArgs.speculative_ngram_capacity,
             help="The cache capacity for ngram speculative decoding.",
+        )
+
+        # Speculative decoding (self-speculative MoE / IFMoE)
+        parser.add_argument(
+            "--self-moe-draft-top-k",
+            type=int,
+            default=ServerArgs.self_moe_draft_top_k,
+            help="Number of experts during self-speculative drafting (default: 4).",
+        )
+        parser.add_argument(
+            "--self-moe-num-draft-tokens",
+            type=int,
+            default=ServerArgs.self_moe_num_draft_tokens,
+            help="Number of tokens to draft per self-speculative step (default: 6).",
         )
 
         # Multi-layer Eagle speculative decoding

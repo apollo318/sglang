@@ -997,6 +997,19 @@ class FusedMoE(torch.nn.Module):
         origin_hidden_states_dim = hidden_states.shape[-1]
         assert self.quant_method is not None
 
+        # Expert prediction: record actual routing decisions for cross-layer
+        # prediction.  Only fires when init_expert_intelligence() has been
+        # called AND the topk_output carries explicit expert IDs (standard
+        # format).  The update runs on CPU so it does not sit on the GPU
+        # critical path.
+        if getattr(self, "_expert_predictor", None) is not None:
+            if TopKOutputChecker.format_is_standard(topk_output):
+                self._expert_predictor.update(
+                    gate_input=hidden_states,
+                    actual_expert_ids=topk_output.topk_ids,
+                    layer_idx=self._layer_idx,
+                )
+
         dispatch_output = self.dispatcher.dispatch(
             hidden_states=hidden_states, topk_output=topk_output
         )
@@ -1126,6 +1139,46 @@ class FusedMoE(torch.nn.Module):
             for expert_id in range(num_experts)
             for shard_id in ["w1", "w2", "w3"]
         ]
+
+    def init_expert_intelligence(
+        self,
+        layer_idx: int,
+        cache_capacity: int = 0,
+        enable_prediction: bool = False,
+    ):
+        """Initialize expert cache and predictor for this layer.
+
+        Both subsystems are optional and disabled by default. When enabled:
+        - The cache stores recently-used expert weights with staleness-based
+          eviction so hot experts survive across batches.
+        - The predictor records actual routing decisions per layer, then uses
+          cross-layer residual similarity to predict which experts will fire
+          in the next layer (Fate pattern, arxiv 2502.12224).
+
+        Call this method *after* model construction (e.g. in the model runner)
+        so that FusedMoE objects that were never opted-in stay untouched.
+        """
+        self._layer_idx = layer_idx
+        self._expert_cache = None
+        self._expert_predictor = None
+
+        if cache_capacity > 0:
+            from sglang.srt.layers.moe.expert_cache import LeastStaleExpertCache
+
+            self._expert_cache = LeastStaleExpertCache(
+                capacity=cache_capacity,
+                expert_size_bytes=0,  # Will be set from actual weight device
+                device="cpu",
+            )
+
+        if enable_prediction:
+            from sglang.srt.layers.moe.expert_predictor import (
+                CrossLayerExpertPredictor,
+            )
+
+            self._expert_predictor = CrossLayerExpertPredictor(
+                num_experts=self.num_experts,
+            )
 
     def set_overlap_args(
         self, down_gemm_overlap_args: DownGemmOverlapArgs, meta_overlap_args: dict

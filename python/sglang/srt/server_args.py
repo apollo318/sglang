@@ -543,6 +543,11 @@ class ServerArgs:
     enable_elastic_expert_backup: bool = False
     mooncake_ib_device: Optional[str] = None
 
+    # Expert intelligence (cache + prediction)
+    expert_cache_budget_pct: float = 0.0  # % of VRAM for expert cache (0=disabled)
+    enable_expert_prediction: bool = False  # Enable cross-layer expert prediction
+    expert_budget_cap: int = 0  # Max unique experts per MoE layer during spec verify (0=disabled)
+
     # Mamba cache
     max_mamba_cache_size: Optional[int] = None
     mamba_ssm_dtype: Optional[str] = None
@@ -5000,6 +5005,26 @@ class ServerArgs:
             help="The InfiniBand devices for Mooncake Backend transfer, accepts multiple comma-separated devices "
             "(e.g., --mooncake-ib-device mlx5_0,mlx5_1). "
             "Default is None, which triggers automatic device detection when Mooncake Backend is enabled.",
+        )
+
+        # Expert intelligence (cache + prediction)
+        parser.add_argument(
+            "--expert-cache-budget-pct",
+            type=float,
+            default=ServerArgs.expert_cache_budget_pct,
+            help="Percentage of VRAM to dedicate to expert weight cache (0=disabled).",
+        )
+        parser.add_argument(
+            "--enable-expert-prediction",
+            action="store_true",
+            default=ServerArgs.enable_expert_prediction,
+            help="Enable cross-layer expert routing prediction (Fate).",
+        )
+        parser.add_argument(
+            "--expert-budget-cap",
+            type=int,
+            default=ServerArgs.expert_budget_cap,
+            help="Max unique experts per MoE layer during speculative verification (0=disabled).",
         )
 
         # Mamba Cache

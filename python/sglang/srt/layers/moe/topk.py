@@ -282,6 +282,21 @@ class TopK(MultiPlatformOp):
             output_format=output_format,
             scoring_func=scoring_func,
         )
+        self._top_k_override: Optional[int] = None
+
+    def set_draft_mode(self, top_k_override: Optional[int]) -> None:
+        """Set a runtime top-k override for speculative drafting.
+
+        Pass an integer to activate draft mode (fewer active experts).
+        Pass None to revert to the original configured top_k.
+        """
+        self._top_k_override = top_k_override
+
+    def _get_effective_top_k(self) -> int:
+        """Return the active top-k value, respecting any runtime override."""
+        if self._top_k_override is not None:
+            return self._top_k_override
+        return self.topk_config.top_k
 
     def forward_native(
         self,
@@ -292,14 +307,19 @@ class TopK(MultiPlatformOp):
         expert_location_dispatch_info: Optional[ExpertLocationDispatchInfo] = None,
     ) -> TopKOutput:
         self.topk_config.torch_native = True
-        return select_experts(
-            hidden_states=hidden_states,
-            layer_id=self.layer_id,
-            router_logits=router_logits,
-            topk_config=self.topk_config,
-            num_token_non_padded=num_token_non_padded,
-            expert_location_dispatch_info=expert_location_dispatch_info,
-        )
+        _saved_top_k = self.topk_config.top_k
+        self.topk_config.top_k = self._get_effective_top_k()
+        try:
+            return select_experts(
+                hidden_states=hidden_states,
+                layer_id=self.layer_id,
+                router_logits=router_logits,
+                topk_config=self.topk_config,
+                num_token_non_padded=num_token_non_padded,
+                expert_location_dispatch_info=expert_location_dispatch_info,
+            )
+        finally:
+            self.topk_config.top_k = _saved_top_k
 
     def forward_cuda(
         self,
@@ -321,36 +341,41 @@ class TopK(MultiPlatformOp):
         else:
             output_format = TopKOutputFormat.STANDARD
 
-        if output_format == TopKOutputFormat.TRITON_KERNEL:
-            # renormalize=True is equivalent to sm_first=False
-            routing_data, gather_idx, scatter_idx = routing(
-                router_logits,
-                self.topk_config.top_k,
-                sm_first=not self.topk_config.renormalize,
-            )
-            return TritonKernelTopKOutput(routing_data, gather_idx, scatter_idx)
-        elif output_format == TopKOutputFormat.BYPASSED:
-            return BypassedTopKOutput(
-                hidden_states=hidden_states,
-                router_logits=router_logits,
-                topk_config=self.topk_config,
-                num_token_non_padded=num_token_non_padded,
-                expert_location_dispatch_info=expert_location_dispatch_info,
-            )
-        else:
-            self.topk_config.torch_native = False
-            with use_symmetric_memory(
-                get_tp_group(), disabled=not is_allocation_symmetric()
-            ):
-                topk_output = select_experts(
+        _saved_top_k = self.topk_config.top_k
+        self.topk_config.top_k = self._get_effective_top_k()
+        try:
+            if output_format == TopKOutputFormat.TRITON_KERNEL:
+                # renormalize=True is equivalent to sm_first=False
+                routing_data, gather_idx, scatter_idx = routing(
+                    router_logits,
+                    self.topk_config.top_k,
+                    sm_first=not self.topk_config.renormalize,
+                )
+                return TritonKernelTopKOutput(routing_data, gather_idx, scatter_idx)
+            elif output_format == TopKOutputFormat.BYPASSED:
+                return BypassedTopKOutput(
                     hidden_states=hidden_states,
-                    layer_id=self.layer_id,
                     router_logits=router_logits,
                     topk_config=self.topk_config,
                     num_token_non_padded=num_token_non_padded,
                     expert_location_dispatch_info=expert_location_dispatch_info,
                 )
-            return topk_output
+            else:
+                self.topk_config.torch_native = False
+                with use_symmetric_memory(
+                    get_tp_group(), disabled=not is_allocation_symmetric()
+                ):
+                    topk_output = select_experts(
+                        hidden_states=hidden_states,
+                        layer_id=self.layer_id,
+                        router_logits=router_logits,
+                        topk_config=self.topk_config,
+                        num_token_non_padded=num_token_non_padded,
+                        expert_location_dispatch_info=expert_location_dispatch_info,
+                    )
+                return topk_output
+        finally:
+            self.topk_config.top_k = _saved_top_k
 
     def forward_cpu(
         self,
@@ -360,14 +385,19 @@ class TopK(MultiPlatformOp):
         num_token_non_padded: Optional[torch.Tensor] = None,
         expert_location_dispatch_info: Optional[ExpertLocationDispatchInfo] = None,
     ) -> TopKOutput:
-        return select_experts(
-            hidden_states=hidden_states,
-            layer_id=self.layer_id,
-            router_logits=router_logits,
-            topk_config=self.topk_config,
-            num_token_non_padded=num_token_non_padded,
-            expert_location_dispatch_info=expert_location_dispatch_info,
-        )
+        _saved_top_k = self.topk_config.top_k
+        self.topk_config.top_k = self._get_effective_top_k()
+        try:
+            return select_experts(
+                hidden_states=hidden_states,
+                layer_id=self.layer_id,
+                router_logits=router_logits,
+                topk_config=self.topk_config,
+                num_token_non_padded=num_token_non_padded,
+                expert_location_dispatch_info=expert_location_dispatch_info,
+            )
+        finally:
+            self.topk_config.top_k = _saved_top_k
 
     def forward_npu(
         self,
@@ -380,14 +410,19 @@ class TopK(MultiPlatformOp):
 
         from sglang.srt.hardware_backend.npu.moe.topk import fused_topk_npu
 
-        return fused_topk_npu(
-            hidden_states=hidden_states,
-            router_logits=router_logits,
-            topk_config=self.topk_config,
-            num_token_non_padded=num_token_non_padded,
-            expert_location_dispatch_info=expert_location_dispatch_info,
-            layer_id=self.layer_id,
-        )
+        _saved_top_k = self.topk_config.top_k
+        self.topk_config.top_k = self._get_effective_top_k()
+        try:
+            return fused_topk_npu(
+                hidden_states=hidden_states,
+                router_logits=router_logits,
+                topk_config=self.topk_config,
+                num_token_non_padded=num_token_non_padded,
+                expert_location_dispatch_info=expert_location_dispatch_info,
+                layer_id=self.layer_id,
+            )
+        finally:
+            self.topk_config.top_k = _saved_top_k
 
     def empty_topk_output(self, device: torch.device) -> TopKOutput:
         topk = self.topk_config.top_k - self.topk_config.num_fused_shared_experts
